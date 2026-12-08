@@ -486,7 +486,7 @@ class GlideMusicModern(QMainWindow):
             dialog.setMinimumSize(640, 420)
             dialog.resize(780, 560)
             c = self.c
-            dialog.setStyleSheet(self.styleSheet() + f\"\"\"
+            dialog.setStyleSheet(self.styleSheet() + f"""
                 QDialog {{ background: {c['bg']}; }}
                 QLabel {{ color: {c['text']}; }}
                 QListWidget {{ background: {c['surface']}; color: {c['text']};
@@ -497,7 +497,7 @@ class GlideMusicModern(QMainWindow):
                     border: none; border-radius: 10px; padding: 7px 12px; }}
                 QPushButton:hover {{ background: {c['surfaceHigher']}; }}
                 QPushButton:pressed {{ background: {c['surfacePressed']}; }}
-            \"\"\")
+            """)
             layout = QVBoxLayout(dialog)
             self.recommendations_panel = RecommendationsPanel(
                 self.recommender, self._recommendation_library_infos, dialog)
