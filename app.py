@@ -31,6 +31,7 @@ from library import LibraryScanner, is_audio
 from media_session import create_media_session
 from mini_player import IS_WINDOWS, MiniPlayer
 from track_tags import AUDIO_EXTS, read_track_info
+from recommender import RecommendationsPanel, Recommender, Taste
 
 PATH_ROLE = Qt.ItemDataRole.UserRole
 SEARCH_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -332,6 +333,15 @@ class GlideMusicModern(QMainWindow):
         self._restore_path = None
         self.library_root = None
 
+        # Персональные рекомендации: профиль хранится отдельно от кэша библиотеки.
+        self.taste = Taste()
+        self.recommender = Recommender(self.taste)
+        self._listened_ms = 0
+        self._listen_timer = QTimer(self)
+        self._listen_timer.setInterval(1000)
+        self._listen_timer.timeout.connect(self._accumulate_listening)
+        self._listen_timer.start()
+
         self.scanner = LibraryScanner()
         self.scanner.files_found.connect(self.on_files_found)
         self.scanner.tags_ready.connect(self.on_tags_ready)
@@ -398,6 +408,7 @@ class GlideMusicModern(QMainWindow):
             self.player.pause()
 
     def stop(self):
+        self._record_current_track()
         self.player.stop()
 
     def toggle_playback(self):
@@ -417,6 +428,8 @@ class GlideMusicModern(QMainWindow):
         if not 0 <= row < len(self.current_playlist):
             return
         path = self.current_playlist[row]
+        if self.current_path and self.current_path != path:
+            self._record_current_track()
         self.current_path = path
         self.current_track_row = row
         self.track_list.setCurrentRow(row)
@@ -435,6 +448,67 @@ class GlideMusicModern(QMainWindow):
             self.history = self.history[-500:]
         self.settings.setValue("last/path", path)
         self.on_playback_state()
+
+    def _accumulate_listening(self):
+        if (self.current_path and self.player.playbackState()
+                == QMediaPlayer.PlaybackState.PlayingState):
+            self._listened_ms += self._listen_timer.interval()
+
+    def _record_current_track(self):
+        path = self.current_path
+        listened = self._listened_ms
+        self._listened_ms = 0
+        if not path or listened <= 0:
+            return
+        info = self.info.get(path) or {}
+        if info.get("artist"):
+            duration = self.player.duration() or info.get("duration_ms") or 0
+            self.taste.record(info, listened, duration)
+
+    def _recommendation_library_infos(self):
+        infos = []
+        for path in self.current_playlist:
+            info = self.info.get(path) or self.scanner.cached(path)
+            if not info:
+                continue
+            infos.append({
+                "title": info.get("title", ""),
+                "artist": info.get("artist", ""),
+                "album": info.get("album", ""),
+                "duration_ms": info.get("duration_ms", 0),
+            })
+        return infos
+
+    def open_recommendations(self):
+        if not hasattr(self, "recommendations_dialog"):
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Персональные рекомендации - Glide Music")
+            dialog.setMinimumSize(640, 420)
+            dialog.resize(780, 560)
+            c = self.c
+            dialog.setStyleSheet(self.styleSheet() + f\"\"\"
+                QDialog {{ background: {c['bg']}; }}
+                QLabel {{ color: {c['text']}; }}
+                QListWidget {{ background: {c['surface']}; color: {c['text']};
+                    border: 1px solid {c['outline']}; border-radius: 14px; padding: 6px; }}
+                QListWidget::item {{ padding: 9px 10px; border-radius: 9px; }}
+                QListWidget::item:selected {{ background: {c['accentSoft']}; }}
+                QPushButton {{ background: {c['surfaceHigh']}; color: {c['text']};
+                    border: none; border-radius: 10px; padding: 7px 12px; }}
+                QPushButton:hover {{ background: {c['surfaceHigher']}; }}
+                QPushButton:pressed {{ background: {c['surfacePressed']}; }}
+            \"\"\")
+            layout = QVBoxLayout(dialog)
+            self.recommendations_panel = RecommendationsPanel(
+                self.recommender, self._recommendation_library_infos, dialog)
+            self.recommendations_panel.preview_started.connect(self.pause)
+            layout.addWidget(self.recommendations_panel)
+            dialog.finished.connect(lambda _result: self.recommendations_panel.player.stop())
+            self.recommendations_dialog = dialog
+        self.recommendations_dialog.show()
+        self.recommendations_dialog.raise_()
+        self.recommendations_dialog.activateWindow()
+        self.recommendations_panel.refresh()
 
     def _show_now_playing(self, info):
         self.now_playing_title.setText(info["title"])
@@ -500,6 +574,7 @@ class GlideMusicModern(QMainWindow):
                 self._pending_seek = None
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             if self.is_looped == "one":
+                self._record_current_track()
                 self.player.setPosition(0)
                 self.player.play()
             else:
@@ -510,6 +585,8 @@ class GlideMusicModern(QMainWindow):
     def on_playback_state(self, *_):
         state = self.player.playbackState()
         playing = state == QMediaPlayer.PlaybackState.PlayingState
+        if playing and hasattr(self, "recommendations_panel"):
+            self.recommendations_panel.player.stop()
         self.btn_play.setIcon(tinted_icon("PAUSE_ICON_SVG" if playing else "PLAY_ICON_SVG", 22, self.c["accentText"]))
         self.btn_play.setIconSize(QSize(22, 22))
         status = "Playing" if playing else "Paused" if state == QMediaPlayer.PlaybackState.PausedState else "Stopped"
@@ -771,6 +848,7 @@ class GlideMusicModern(QMainWindow):
         self.queue = [p for p in self.queue if p in paths]
         self.update_queue_header()
         if playing not in paths:
+            self._record_current_track()
             self.player.stop()
             self.current_path = None
             self.now_playing_title.setText("Ничего не играет")
@@ -849,6 +927,10 @@ class GlideMusicModern(QMainWindow):
         super().changeEvent(e)
 
     def closeEvent(self, e):
+        self._record_current_track()
+        self._listen_timer.stop()
+        if hasattr(self, "recommendations_panel"):
+            self.recommendations_panel.player.stop()
         self.save_position()
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("mini/visible", self.mini.isVisible())
@@ -913,6 +995,7 @@ class GlideMusicModern(QMainWindow):
         self.player.positionChanged.connect(self.update_progress)
         self.player.durationChanged.connect(self.update_duration)
         self.search_input.textChanged.connect(self.filter_tracks)
+        self.btn_recommendations.clicked.connect(self.open_recommendations)
 
     def init_shortcuts(self):
         # пробел — только в списке, чтобы не мешать вводу в поиске
@@ -1006,6 +1089,11 @@ class GlideMusicModern(QMainWindow):
         header.addWidget(self.queue_label)
         header.addStretch()
         header.addWidget(self.search_input)
+        self.btn_recommendations = QPushButton("Рекомендации")
+        self.btn_recommendations.setObjectName("btnAdd")
+        self.btn_recommendations.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_recommendations.setToolTip("Персональные рекомендации по вашей библиотеке и прослушиваниям")
+        header.addWidget(self.btn_recommendations)
         header.addWidget(self.btn_add)
         self.content_layout.addLayout(header)
 
