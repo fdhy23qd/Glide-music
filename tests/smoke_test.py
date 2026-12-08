@@ -71,6 +71,10 @@ def main():
     w = gm.GlideMusicModern()
     w.show()
 
+    # Рекомендательная система подключена, но тест не обращается к Deezer.
+    report("движок рекомендаций загружен", isinstance(w.recommender, gm.Recommender))
+    report("кнопка рекомендаций", w.btn_recommendations.text() == "Рекомендации")
+
     # 1. список — названия из тегов, фоном
     report("список из папки", wait(app, lambda: w.track_list.count() >= 5), f"строк {w.track_list.count()}")
     texts = [w.track_list.item(i).text() for i in range(w.track_list.count())]
